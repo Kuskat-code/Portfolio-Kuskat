@@ -1,4 +1,4 @@
-const PROJECTS = [
+export const PROJECTS = [
   {
     id: 1,
     title: "Home Lab",
@@ -8,7 +8,7 @@ const PROJECTS = [
     },
     tech: ["Shell", "Debian", "Ollama", "Open WebUI", "Docker"],
     links: {
-      github: "https://github.com/Kuskat-code/Home_lab",
+      github: "https://github.com/Kuskat-code/Home_lab"
     },
     year: "2026"
   }
