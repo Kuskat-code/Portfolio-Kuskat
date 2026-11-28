@@ -3,10 +3,19 @@ import { ref, onMounted, onUnmounted } from 'vue';
 import { useI18n } from '../composables/useI18n.js';
 import { useAuth } from '../composables/useAuth.js';
 
-const emit = defineEmits(['open-auth', 'open-profile']);
+const emit = defineEmits(['open-auth', 'open-profile', 'open-approvals']);
 
 const { t } = useI18n();
-const { user, displayName, avatarUrl, initials, signOut } = useAuth();
+const {
+  user,
+  displayName,
+  avatarUrl,
+  initials,
+  isApproved,
+  isAdmin,
+  pendingRequests,
+  signOut
+} = useAuth();
 
 const dropdownOpen = ref(false);
 const mobileNavOpen = ref(false);
@@ -32,14 +41,19 @@ function closeMobileNav() {
   mobileNavOpen.value = false;
 }
 
-function handleOpenAuth(mode) {
+function handleOpenAuth() {
   mobileNavOpen.value = false;
-  emit('open-auth', mode);
+  emit('open-auth');
 }
 
 function handleEditProfile() {
   dropdownOpen.value = false;
   emit('open-profile');
+}
+
+function handleOpenApprovals() {
+  dropdownOpen.value = false;
+  emit('open-approvals');
 }
 
 async function handleLogout() {
@@ -99,21 +113,17 @@ onUnmounted(() => {
       </ul>
 
       <div class="nav-auth">
-        <!-- Botones cuando no hay sesión -->
+        <!-- Botón único de acceso con GitHub cuando no hay sesión -->
         <div v-if="!user" class="auth-buttons">
           <button
             type="button"
-            class="nav-auth-btn nav-auth-btn--ghost"
-            @click="handleOpenAuth('login')"
+            class="nav-auth-btn nav-auth-btn--solid nav-auth-btn--github"
+            @click="handleOpenAuth"
           >
-            {{ t.loginBtn }}
-          </button>
-          <button
-            type="button"
-            class="nav-auth-btn nav-auth-btn--solid"
-            @click="handleOpenAuth('register')"
-          >
-            {{ t.registerBtn }}
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
+            </svg>
+            <span>{{ t.loginBtn }}</span>
           </button>
         </div>
 
@@ -148,7 +158,9 @@ onUnmounted(() => {
               <span class="user-dropdown-email">{{ user.email }}</span>
             </div>
             <div class="user-dropdown-divider" role="separator"></div>
+
             <button
+              v-if="isApproved"
               type="button"
               class="user-dropdown-item"
               role="menuitem"
@@ -160,6 +172,37 @@ onUnmounted(() => {
               </svg>
               <span>{{ t.editProfile }}</span>
             </button>
+
+            <button
+              v-else
+              type="button"
+              class="user-dropdown-item"
+              role="menuitem"
+              @click="dropdownOpen = false; emit('open-auth')"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polyline points="12 6 12 12 16 14"></polyline>
+              </svg>
+              <span>{{ t.approvalStatusMenu }}</span>
+            </button>
+
+            <button
+              v-if="isAdmin"
+              type="button"
+              class="user-dropdown-item"
+              role="menuitem"
+              @click="handleOpenApprovals"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                <circle cx="8.5" cy="7" r="4"></circle>
+                <polyline points="17 11 19 13 23 9"></polyline>
+              </svg>
+              <span>{{ t.approvalsMenu }}</span>
+              <span v-if="pendingRequests.length" class="nav-badge">{{ pendingRequests.length }}</span>
+            </button>
+
             <button
               type="button"
               class="user-dropdown-item user-dropdown-item--danger"
