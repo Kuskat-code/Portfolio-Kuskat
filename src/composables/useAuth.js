@@ -2,8 +2,14 @@ import { ref, computed } from 'vue';
 import { supabase, isSupabaseConfigured } from '../lib/supabase.js';
 import { useTeam } from './useTeam.js';
 
+const MEMBER_FIELDS =
+  'id, auth_user_id, name, role, avatar_url, brand_color, bio, skills, social_links, is_active, approval_status, is_admin, org_verified, created_at';
+
 const user = ref(null);
 const member = ref(null);
+const authError = ref('');
+const verifying = ref(false);
+const pendingRequests = ref([]);
 let initialized = false;
 
 export function getInitials(name, email) {
@@ -20,7 +26,7 @@ async function fetchMemberProfile(authUser) {
 
   const { data, error } = await supabase
     .from('team_members')
-    .select('id, auth_user_id, name, role, avatar_url, brand_color, bio, skills, social_links, is_active')
+    .select(MEMBER_FIELDS)
     .eq('auth_user_id', authUser.id)
     .maybeSingle();
 
@@ -31,58 +37,93 @@ async function fetchMemberProfile(authUser) {
   return data;
 }
 
-async function ensureMemberProfile(authUser) {
-  if (!supabase || !authUser) return null;
-  const meta = authUser.user_metadata || {};
-  const name =
-    meta.full_name ||
-    meta.name ||
-    meta.user_name ||
-    (authUser.email ? authUser.email.split('@')[0] : 'Developer');
-  const githubUrl = meta.user_name ? `https://github.com/${meta.user_name}` : null;
+async function verifyOrgOnServer(session) {
+  const resp = await fetch('/api/verify-org', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`
+    },
+    body: JSON.stringify({
+      provider_token: session.provider_token || ''
+    })
+  });
+
+  let payload = {};
+  try {
+    payload = await resp.json();
+  } catch {
+    payload = {};
+  }
+
+  if (!resp.ok) {
+    const err = new Error(payload.error || 'No se pudo verificar la organización de GitHub.');
+    err.status = resp.status;
+    err.code = payload.code || '';
+    throw err;
+  }
+
+  return payload.member || null;
+}
+
+async function fetchPendingRequests() {
+  if (!supabase || !member.value?.is_admin) {
+    pendingRequests.value = [];
+    return [];
+  }
 
   const { data, error } = await supabase
     .from('team_members')
-    .upsert(
-      {
-        auth_user_id: authUser.id,
-        name,
-        role: 'Developer',
-        avatar_url: meta.avatar_url || null,
-        social_links: {
-          github: githubUrl,
-          email: authUser.email || null
-        },
-        is_active: true
-      },
-      { onConflict: 'auth_user_id' }
-    )
-    .select('id, auth_user_id, name, role, avatar_url, brand_color, bio, skills, social_links, is_active')
-    .single();
+    .select(MEMBER_FIELDS)
+    .eq('approval_status', 'pending')
+    .order('created_at', { ascending: true });
 
   if (error) {
-    console.warn('No se pudo inicializar team_members:', error.message);
-    return null;
+    console.warn('No se pudieron cargar solicitudes pendientes:', error.message);
+    return [];
   }
-  return data;
+
+  pendingRequests.value = data || [];
+  return pendingRequests.value;
 }
 
 async function syncSession(session) {
   user.value = session ? session.user : null;
   if (!user.value) {
     member.value = null;
+    pendingRequests.value = [];
     return;
   }
 
   let profile = await fetchMemberProfile(user.value);
-  if (!profile) {
-    profile = await ensureMemberProfile(user.value);
-    if (profile) {
-      const { fetchTeam } = useTeam();
-      await fetchTeam();
+
+  if (!profile || !profile.org_verified) {
+    verifying.value = true;
+    try {
+      profile = await verifyOrgOnServer(session);
+      authError.value = '';
+    } catch (err) {
+      // En desarrollo local sin vercel dev (/api/verify-org 404) no cerramos sesión si el endpoint no existe
+      if (err.status === 404) {
+        console.warn('Endpoint /api/verify-org no disponible en este servidor.');
+      } else {
+        authError.value = err.message;
+        await supabase.auth.signOut();
+        user.value = null;
+        member.value = null;
+        pendingRequests.value = [];
+        return;
+      }
+    } finally {
+      verifying.value = false;
     }
   }
+
   member.value = profile;
+
+  if (profile?.is_admin && profile?.approval_status === 'approved') {
+    await fetchPendingRequests();
+  }
 }
 
 export function useAuth() {
@@ -111,6 +152,16 @@ export function useAuth() {
     getInitials(displayName.value, user.value ? user.value.email : '')
   );
 
+  const approvalStatus = computed(() => member.value?.approval_status || 'pending');
+  const isApproved = computed(() => approvalStatus.value === 'approved');
+  const isPending = computed(() => Boolean(user.value) && approvalStatus.value === 'pending');
+  const isRejected = computed(() => Boolean(user.value) && approvalStatus.value === 'rejected');
+  const isAdmin = computed(() => Boolean(member.value?.is_admin) && isApproved.value);
+
+  function clearAuthError() {
+    authError.value = '';
+  }
+
   function initAuth() {
     if (initialized || !supabase) return;
     initialized = true;
@@ -124,33 +175,13 @@ export function useAuth() {
     });
   }
 
-  async function signIn(email, password) {
-    if (!supabase) throw new Error('NOT_CONFIGURED');
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
-    await syncSession(data.session);
-    return data;
-  }
-
-  async function signUp(fullName, email, password) {
-    if (!supabase) throw new Error('NOT_CONFIGURED');
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { full_name: fullName } }
-    });
-    if (error) throw error;
-    if (data.session) {
-      await syncSession(data.session);
-    }
-    return data;
-  }
-
   async function signInWithGithub() {
     if (!supabase) throw new Error('NOT_CONFIGURED');
+    authError.value = '';
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'github',
       options: {
+        scopes: 'read:org',
         redirectTo: window.location.origin
       }
     });
@@ -162,11 +193,16 @@ export function useAuth() {
     if (supabase) {
       await supabase.auth.signOut();
     }
-    await syncSession(null);
+    user.value = null;
+    member.value = null;
+    pendingRequests.value = [];
   }
 
   async function saveProfile(payload, avatarFile = null) {
     if (!supabase || !user.value) throw new Error('NOT_CONFIGURED');
+    if (!isApproved.value) {
+      throw new Error('Tu cuenta aún está pendiente de aprobación.');
+    }
 
     let finalAvatarUrl = payload.avatar_url || '';
 
@@ -190,7 +226,6 @@ export function useAuth() {
     }
 
     const row = {
-      auth_user_id: user.value.id,
       name: payload.name,
       role: payload.role,
       avatar_url: finalAvatarUrl || null,
@@ -201,25 +236,14 @@ export function useAuth() {
       is_active: payload.is_active
     };
 
-    let savedMember = null;
-    if (member.value && member.value.id) {
-      const { data, error } = await supabase
-        .from('team_members')
-        .update(row)
-        .eq('id', member.value.id)
-        .select()
-        .single();
-      if (error) throw error;
-      savedMember = data;
-    } else {
-      const { data, error } = await supabase
-        .from('team_members')
-        .insert(row)
-        .select()
-        .single();
-      if (error) throw error;
-      savedMember = data;
-    }
+    const { data, error } = await supabase
+      .from('team_members')
+      .update(row)
+      .eq('id', member.value.id)
+      .select(MEMBER_FIELDS)
+      .single();
+
+    if (error) throw error;
 
     await supabase.auth.updateUser({
       data: {
@@ -228,10 +252,30 @@ export function useAuth() {
       }
     });
 
-    member.value = savedMember;
+    member.value = data;
     const { fetchTeam } = useTeam();
     await fetchTeam();
-    return savedMember;
+    return data;
+  }
+
+  async function reviewMember(memberId, decision) {
+    if (!supabase || !isAdmin.value) throw new Error('Unauthorized');
+
+    const updates =
+      decision === 'approved'
+        ? { approval_status: 'approved', is_active: true }
+        : { approval_status: 'rejected', is_active: false };
+
+    const { error } = await supabase
+      .from('team_members')
+      .update(updates)
+      .eq('id', memberId);
+
+    if (error) throw error;
+
+    await fetchPendingRequests();
+    const { fetchTeam } = useTeam();
+    await fetchTeam();
   }
 
   return {
@@ -240,12 +284,21 @@ export function useAuth() {
     displayName,
     avatarUrl,
     initials,
+    approvalStatus,
+    isApproved,
+    isPending,
+    isRejected,
+    isAdmin,
+    authError,
+    verifying,
+    pendingRequests,
     isSupabaseConfigured,
+    clearAuthError,
     initAuth,
-    signIn,
-    signUp,
     signInWithGithub,
     signOut,
-    saveProfile
+    saveProfile,
+    fetchPendingRequests,
+    reviewMember
   };
 }
