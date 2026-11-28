@@ -5,59 +5,120 @@
 
 -- 1. Tabla principal de miembros del equipo
 CREATE TABLE IF NOT EXISTS public.team_members (
-  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  auth_user_id  uuid UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
-  name          text NOT NULL,
-  role          text DEFAULT '',
-  avatar_url    text,
-  brand_color   varchar(7) DEFAULT '#ffffff',
-  bio           text DEFAULT '',
-  skills        text[] DEFAULT '{}',
-  social_links  jsonb DEFAULT '{}'::jsonb,
-  display_order integer DEFAULT 0,
-  is_active     boolean NOT NULL DEFAULT true,
-  created_at    timestamptz NOT NULL DEFAULT now()
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  auth_user_id    uuid UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+  name            text NOT NULL,
+  role            text DEFAULT '',
+  avatar_url      text,
+  brand_color     varchar(7) DEFAULT '#ffffff',
+  bio             text DEFAULT '',
+  skills          text[] DEFAULT '{}',
+  social_links    jsonb DEFAULT '{}'::jsonb,
+  display_order   integer DEFAULT 0,
+  is_active       boolean NOT NULL DEFAULT false,
+  approval_status text NOT NULL DEFAULT 'pending' CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+  is_admin        boolean NOT NULL DEFAULT false,
+  org_verified    boolean NOT NULL DEFAULT false,
+  created_at      timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_team_members_active_order
-  ON public.team_members (is_active, display_order, created_at);
+  ON public.team_members (is_active, approval_status, display_order, created_at);
+
+-- Helper para verificar si el usuario autenticado es admin aprobado (sin recursión en RLS)
+CREATE OR REPLACE FUNCTION public.is_team_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.team_members
+    WHERE auth_user_id = auth.uid()
+      AND is_admin = true
+      AND approval_status = 'approved'
+  );
+$$;
+
+-- Trigger que evita que un usuario no-admin modifique campos de aprobación/rol/org
+CREATE OR REPLACE FUNCTION public.protect_team_member_fields()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user IN ('authenticated', 'anon') AND NOT public.is_team_admin() THEN
+    NEW.approval_status := OLD.approval_status;
+    NEW.is_admin := OLD.is_admin;
+    NEW.org_verified := OLD.org_verified;
+    IF OLD.approval_status <> 'approved' THEN
+      NEW.is_active := OLD.is_active;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_team_member_fields ON public.team_members;
+CREATE TRIGGER trg_protect_team_member_fields
+  BEFORE UPDATE ON public.team_members
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_team_member_fields();
 
 -- 2. Seguridad Row Level Security (RLS)
 ALTER TABLE public.team_members ENABLE ROW LEVEL SECURITY;
 
--- Lectura pública (anon y authenticated) solo de perfiles activos, o el propio perfil aunque esté inactivo
+-- Lectura pública: solo perfiles activos y aprobados; propios y admins ven sus filas
 DROP POLICY IF EXISTS "team_members_select_public" ON public.team_members;
 CREATE POLICY "team_members_select_public"
   ON public.team_members
   FOR SELECT
-  USING (is_active = true OR auth.uid() = auth_user_id);
+  USING (
+    (is_active = true AND approval_status = 'approved')
+    OR auth.uid() = auth_user_id
+    OR public.is_team_admin()
+  );
 
--- Cada usuario autenticado puede crear su propio perfil
+-- Inserción propia: solo en estado pending, no-admin y no-activo
 DROP POLICY IF EXISTS "team_members_insert_own" ON public.team_members;
 CREATE POLICY "team_members_insert_own"
   ON public.team_members
   FOR INSERT
   TO authenticated
-  WITH CHECK (auth.uid() = auth_user_id);
+  WITH CHECK (
+    auth.uid() = auth_user_id
+    AND approval_status = 'pending'
+    AND is_admin = false
+    AND is_active = false
+  );
 
--- Cada usuario autenticado puede editar únicamente su propio perfil
+-- Actualización propia (solo si ya fue aprobado) o por un administrador
 DROP POLICY IF EXISTS "team_members_update_own" ON public.team_members;
 CREATE POLICY "team_members_update_own"
   ON public.team_members
   FOR UPDATE
   TO authenticated
-  USING (auth.uid() = auth_user_id)
-  WITH CHECK (auth.uid() = auth_user_id);
+  USING (
+    (auth.uid() = auth_user_id AND approval_status = 'approved')
+    OR public.is_team_admin()
+  )
+  WITH CHECK (
+    (auth.uid() = auth_user_id AND approval_status = 'approved')
+    OR public.is_team_admin()
+  );
 
--- Cada usuario autenticado puede eliminar únicamente su propio perfil
+-- Eliminación propia o por administrador
 DROP POLICY IF EXISTS "team_members_delete_own" ON public.team_members;
 CREATE POLICY "team_members_delete_own"
   ON public.team_members
   FOR DELETE
   TO authenticated
-  USING (auth.uid() = auth_user_id);
+  USING (auth.uid() = auth_user_id OR public.is_team_admin());
 
--- 3. Trigger automático: al registrarse un usuario en auth.users, crear su fila en team_members
+-- 3. Trigger automático: al registrarse un usuario en auth.users, crear fila pending/inactiva
 CREATE OR REPLACE FUNCTION public.handle_new_team_member()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -88,7 +149,10 @@ BEGIN
     role,
     avatar_url,
     social_links,
-    is_active
+    is_active,
+    approval_status,
+    is_admin,
+    org_verified
   )
   VALUES (
     NEW.id,
@@ -99,7 +163,10 @@ BEGIN
       'github', v_github,
       'email', NEW.email
     )),
-    true
+    false,
+    'pending',
+    false,
+    false
   )
   ON CONFLICT (auth_user_id) DO NOTHING;
 
@@ -220,8 +287,8 @@ CREATE POLICY "projects_auth_all"
   ON public.projects
   FOR ALL
   TO authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING (public.is_team_admin())
+  WITH CHECK (public.is_team_admin());
 
 DROP POLICY IF EXISTS "technologies_public_select" ON public.technologies;
 CREATE POLICY "technologies_public_select"
@@ -234,8 +301,8 @@ CREATE POLICY "technologies_auth_all"
   ON public.technologies
   FOR ALL
   TO authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING (public.is_team_admin())
+  WITH CHECK (public.is_team_admin());
 
 DROP POLICY IF EXISTS "project_technologies_public_select" ON public.project_technologies;
 CREATE POLICY "project_technologies_public_select"
@@ -248,8 +315,8 @@ CREATE POLICY "project_technologies_auth_all"
   ON public.project_technologies
   FOR ALL
   TO authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING (public.is_team_admin())
+  WITH CHECK (public.is_team_admin());
 
 DO $$
 BEGIN
