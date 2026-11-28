@@ -39,8 +39,9 @@ export function useTeam() {
     try {
       const { data, error } = await supabase
         .from('team_members')
-        .select('id, auth_user_id, name, role, avatar_url, brand_color, bio, skills, social_links, display_order, is_active, created_at')
+        .select('id, auth_user_id, name, role, avatar_url, brand_color, bio, skills, social_links, display_order, is_active, approval_status, created_at')
         .eq('is_active', true)
+        .eq('approval_status', 'approved')
         .order('display_order', { ascending: true, nullsFirst: false })
         .order('created_at', { ascending: true });
 
