@@ -9,14 +9,32 @@ const { t } = useI18n();
 const { user, displayName, avatarUrl, initials, signOut } = useAuth();
 
 const dropdownOpen = ref(false);
+const mobileNavOpen = ref(false);
 const menuWrapperRef = ref(null);
+const navRef = ref(null);
 
 function scrollToTop() {
+  mobileNavOpen.value = false;
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function toggleDropdown() {
+  mobileNavOpen.value = false;
   dropdownOpen.value = !dropdownOpen.value;
+}
+
+function toggleMobileNav() {
+  dropdownOpen.value = false;
+  mobileNavOpen.value = !mobileNavOpen.value;
+}
+
+function closeMobileNav() {
+  mobileNavOpen.value = false;
+}
+
+function handleOpenAuth(mode) {
+  mobileNavOpen.value = false;
+  emit('open-auth', mode);
 }
 
 function handleEditProfile() {
@@ -33,12 +51,15 @@ function handleOutsideClick(e) {
   if (menuWrapperRef.value && !menuWrapperRef.value.contains(e.target)) {
     dropdownOpen.value = false;
   }
+  if (navRef.value && !navRef.value.contains(e.target)) {
+    mobileNavOpen.value = false;
+  }
 }
 
 function handleKeydown(e) {
-  if (e.key === 'Escape' && dropdownOpen.value) {
-    dropdownOpen.value = false;
-  }
+  if (e.key !== 'Escape') return;
+  if (dropdownOpen.value) dropdownOpen.value = false;
+  if (mobileNavOpen.value) mobileNavOpen.value = false;
 }
 
 onMounted(() => {
@@ -53,21 +74,26 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <nav role="navigation" aria-label="Navegación principal">
+  <nav ref="navRef" role="navigation" aria-label="Navegación principal">
     <div class="nav-logo" id="nav-logo" style="cursor: pointer" @click="scrollToTop">
       <img src="/img/Kuskat.jpeg" alt="Kuskat Labs" class="nav-logo-img" />
     </div>
 
     <div class="nav-right">
-      <ul class="nav-links">
-        <li><a href="#team">{{ t.navTeam }}</a></li>
-        <li><a href="#projects">{{ t.navProjects }}</a></li>
+      <ul
+        id="primary-nav-links"
+        class="nav-links"
+        :class="{ 'is-open': mobileNavOpen }"
+      >
+        <li><a href="#team" @click="closeMobileNav">{{ t.navTeam }}</a></li>
+        <li><a href="#projects" @click="closeMobileNav">{{ t.navProjects }}</a></li>
         <li>
           <a
             href="https://github.com"
             target="_blank"
             rel="noopener"
             :aria-label="t.githubAria"
+            @click="closeMobileNav"
           >{{ t.navGithub }}</a>
         </li>
       </ul>
@@ -78,14 +104,14 @@ onUnmounted(() => {
           <button
             type="button"
             class="nav-auth-btn nav-auth-btn--ghost"
-            @click="emit('open-auth', 'login')"
+            @click="handleOpenAuth('login')"
           >
             {{ t.loginBtn }}
           </button>
           <button
             type="button"
             class="nav-auth-btn nav-auth-btn--solid"
-            @click="emit('open-auth', 'register')"
+            @click="handleOpenAuth('register')"
           >
             {{ t.registerBtn }}
           </button>
@@ -150,6 +176,26 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+
+      <!-- Botón hamburguesa solo en pantallas pequeñas -->
+      <button
+        type="button"
+        class="nav-menu-toggle"
+        aria-label="Abrir menú de navegación"
+        aria-controls="primary-nav-links"
+        :aria-expanded="String(mobileNavOpen)"
+        @click.stop="toggleMobileNav"
+      >
+        <svg v-if="!mobileNavOpen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7"></line>
+          <line x1="4" y1="12" x2="20" y2="12"></line>
+          <line x1="4" y1="17" x2="20" y2="17"></line>
+        </svg>
+        <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
     </div>
   </nav>
 </template>
