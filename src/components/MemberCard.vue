@@ -144,6 +144,7 @@ const cardStyle = computed(() => ({
   --glass-border: rgba(255, 255, 255, 0.08);
 
   position: relative;
+  min-width: 0;
   isolation: isolate; /* contiene los z-index negativos del backlight */
   cursor: default;
 }
@@ -279,6 +280,12 @@ const cardStyle = computed(() => ({
 
   .orb {
     filter: blur(44px);
+  }
+}
+
+@media (max-width: 480px) {
+  .member-card__glass {
+    padding: 1.25rem;
   }
 }
 
